@@ -3,9 +3,9 @@
 check.py - automatic tests for opsh, box by box.
 
     python3 check.py            test every box that is already written
-    python3 check.py B1         test only box B1
-    python3 check.py B1 B2      test several boxes
-    python3 check.py S          test all the boxes of one person (B, A, S or R)
+    python3 check.py A1         test only box A1
+    python3 check.py A1 A2      test several boxes
+    python3 check.py C          test all the boxes of one person (A, B, C or D)
     python3 check.py all        the teacher's demo + the script mode (final test)
 
 PASS = the box behaves like the finished opsh.
@@ -23,10 +23,10 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPSH = os.path.join(HERE, "opsh.py")
-OWNERS = {"B": "Mohammed Benchrif", "A": "Adam", "S": "Sherine", "R": "Mohammed Rifi"}
-ALL_BOXES = ["B1", "B2", "B3", "B4", "B5", "A1", "A2", "A3", "A4", "A5", "A6",
-             "S1", "S2", "S3", "S4", "S5", "S6", "R1", "R2", "R3", "R4", "R5", "R6"]
-ENGINE = ["B2", "B3", "B4", "B5"]          # the boxes needed to really run a command
+OWNERS = {"A": "Person A", "B": "Person B", "C": "Person C", "D": "Person D"}
+ALL_BOXES = ["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "B6",
+             "C1", "C2", "C3", "C4", "C5", "C6", "D1", "D2", "D3", "D4", "D5", "D6"]
+ENGINE = ["A2", "A3", "A4", "A5"]          # the boxes needed to really run a command
 
 PRELUDE = "import os, sys, signal, time, tempfile\nimport opsh\nsh = opsh.Opsh()\n"
 
@@ -81,86 +81,86 @@ def t(box, title, needs, kind, src, expected):
     T.append((box, title, [box] + needs, kind, src, expected))
 
 
-# ---- Mohammed Benchrif -------------------------------------------------
-t("B1", "the prompt opsh> appears and Ctrl-D leaves", [], "raw",
+# ---- Person A -------------------------------------------------
+t("A1", "the prompt opsh> appears and Ctrl-D leaves", [], "raw",
   [], "opsh> ")
-t("B2", "run_line cuts the line and calls run_pipeline", [], "unit",
+t("A2", "run_line cuts the line and calls run_pipeline", [], "unit",
   "sh.run_pipeline = lambda c, t: print('RUN', [x[0] for x in c]) or 0\n"
   "sh.run_line('   ls -l   ')\nsh.run_line('')\nsh.run_line('# a comment')",
   "RUN [['ls', '-l']]")
-t("B2", "run_line stores an assignment X=5 in self.vars", [], "unit",
+t("A2", "run_line stores an assignment X=5 in self.vars", [], "unit",
   "sh.run_line('X=5')\nsh.run_line('NAME=\"hello world\"')\nprint(sh.vars, sh.last_status)",
   "{'X': '5', 'NAME': 'hello world'} 0")
-t("B2", "run_line reports a syntax error with status 2", [], "unit",
+t("A2", "run_line reports a syntax error with status 2", [], "unit",
   "sh.run_line(\"say 'oops\")\nprint(sh.last_status)", "2")
-t("B3", "run_pipeline calls fork_pipeline and gives Ctrl-C back", [], "unit",
+t("A3", "run_pipeline calls fork_pipeline and gives Ctrl-C back", [], "unit",
   "sh.fork_pipeline = lambda c, t, b: 7\n"
   "print(sh.run_pipeline([(['ls'], None, None, False, False)], 'ls'))\n"
   "print(signal.getsignal(signal.SIGINT) is signal.default_int_handler)",
   "7\nTrue")
-t("B5", "wait_for returns the exit code of the child", [], "unit",
+t("A5", "wait_for returns the exit code of the child", [], "unit",
   "pid = os.fork()\nif pid == 0:\n    os._exit(4)\nprint(sh.wait_for([pid]), sh.wait_for([]))",
   "4 0")
-t("B5", "wait_for gives 128+N when the child is killed by signal N", [], "unit",
+t("A5", "wait_for gives 128+N when the child is killed by signal N", [], "unit",
   "pid = os.fork()\nif pid == 0:\n    signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
   "    os.kill(os.getpid(), signal.SIGINT)\n    time.sleep(5)\n    os._exit(0)\n"
   "print(sh.wait_for([pid]))",
   "130")
-t("B4", "a real program runs (fork + execvp + wait)", ["B2", "B3", "B5"], "has",
+t("A4", "a real program runs (fork + execvp + wait)", ["A2", "A3", "A5"], "has",
   ["echo hello from a child"], ["hello from a child"])
-t("B4", "the exit status of the last command is kept", ["B2", "B3", "B5"], "unit",
+t("A4", "the exit status of the last command is kept", ["A2", "A3", "A5"], "unit",
   "sh.run_line(\"sh -c 'exit 3'\")\nprint(sh.last_status)\nsh.run_line('true')\nprint(sh.last_status)",
   "3\n0")
-t("B4", "unknown command: message + status 127", ["B2", "B3", "B5"], "unit",
+t("A4", "unknown command: message + status 127", ["A2", "A3", "A5"], "unit",
   "sh.run_line('nosuchcmd_xyz')\nprint(sh.last_status)", "127")
-t("B4", "a pipe of two commands is wired correctly", ["B3", "B5"], "unit",
+t("A4", "a pipe of two commands is wired correctly", ["A3", "A5"], "unit",
   "print(sh.run_pipeline([(['echo', 'a b c'], None, None, False, False),\n"
   "                       (['wc', '-w'], None, None, False, False)], 'x'))",
   "3\n0")
-t("B4", "a background command does not block the shell", ["B3", "B5"], "unit",
+t("A4", "a background command does not block the shell", ["A3", "A5"], "unit",
   "t0 = time.time()\n"
   "r = sh.run_pipeline([(['sleep', '2'], None, None, False, True)], 'sleep 2 &')\n"
   "print(r, time.time() - t0 < 1, list(sh.jobs) == [1], sh.last_bg_pid == sh.jobs[1][0])",
   None)   # checked by a function below (the PID changes every time)
 
-# ---- Adam ---------------------------------------------------------------
-t("A1", "the 7 aliases and the 10 builtins are in the tables", [], "unit",
+# ---- Person B ---------------------------------------------------------------
+t("B1", "the 7 aliases and the 10 builtins are in the tables", [], "unit",
   "print(opsh.ALIASES['list'], opsh.ALIASES['show'], opsh.ALIASES['newfile'], len(opsh.ALIASES))\n"
   "print('osinfo' in opsh.BUILTINS, 'go' in opsh.BUILTINS, len(opsh.BUILTINS))",
   "ls cat touch 7\nTrue True 10")
-t("A2", "parse_command finds > and the file name", [], "unit",
+t("B2", "parse_command finds > and the file name", [], "unit",
   "print(opsh.Opsh.parse_command('say hi > f.txt'))",
   "(['say', 'hi'], None, 'f.txt', False, False)")
-t("A2", "parse_command finds < and >>", [], "unit",
+t("B2", "parse_command finds < and >>", [], "unit",
   "print(opsh.Opsh.parse_command('wc -l < in.txt >> out.txt'))",
   "(['wc', '-l'], 'in.txt', 'out.txt', True, False)")
-t("A2", "parse_command finds & and keeps quotes together", [], "unit",
+t("B2", "parse_command finds & and keeps quotes together", [], "unit",
   "print(opsh.Opsh.parse_command('sleep 10 &'))\n"
   "print(opsh.Opsh.parse_command('say \"a > b\"'))",
   "(['sleep', '10'], None, None, False, True)\n(['say', 'a > b'], None, None, False, False)")
-t("A2", "parse_command replaces an alias by the real program", ["A1"], "unit",
+t("B2", "parse_command replaces an alias by the real program", ["B1"], "unit",
   "print(opsh.Opsh.parse_command('list -l')[0], opsh.Opsh.parse_command('show f')[0])",
   "['ls', '-l'] ['cat', 'f']")
-t("A3", "say, osinfo and path", ["A1"], "unit",
+t("B3", "say, osinfo and path", ["B1"], "unit",
   "print(sh.builtin(['say', 'a', 'b']))\nsh.builtin(['osinfo'])\n"
   "sh.builtin(['path'])\nprint(os.getcwd())",
   None)
-t("A3", "go changes the folder of the shell itself; a wrong folder gives 1", ["A1"], "unit",
+t("B3", "go changes the folder of the shell itself; a wrong folder gives 1", ["B1"], "unit",
   "d = os.path.realpath(tempfile.mkdtemp())\nprint(sh.builtin(['go', d]), os.getcwd() == d)\n"
   "print(sh.builtin(['go', '/no/such/folder_xyz']))\n"
   "sh.builtin(['go'])\nprint(os.getcwd() == os.path.realpath(os.environ['HOME']))",
   "0 True\n1\nTrue")
-t("A3", "export, past, info and quit", ["A1"], "unit",
+t("B3", "export, past, info and quit", ["B1"], "unit",
   "sh.builtin(['export', 'ZZ=5'])\nprint(os.environ['ZZ'])\n"
   "sh.vars['YY'] = 'abc'\nsh.builtin(['export', 'YY'])\nprint(os.environ['YY'])\n"
   "sh.history = ['first', 'second']\nsh.builtin(['past'])\n"
   "sh.builtin(['info'])\n"
   "try:\n    sh.builtin(['quit', '3'])\nexcept SystemExit as e:\n    print('exit code', e.code)",
   None)
-t("A3", "jobs lists the background jobs; fg with no job gives 1", ["A1"], "unit",
+t("B3", "jobs lists the background jobs; fg with no job gives 1", ["B1"], "unit",
   "sh.jobs[1] = (4242, 'sleep 99')\nsh.builtin(['jobs'])\nsh.jobs.clear()\nprint(sh.builtin(['fg']))",
   "[1]  4242  Running   sleep 99\n1")
-t("A4", "> sends fd 1 into a file, >> adds at the end, < reads", [], "unit",
+t("B4", "> sends fd 1 into a file, >> adds at the end, < reads", [], "unit",
   "f = os.path.join(tempfile.mkdtemp(), 'o.txt')\n"
   "for text, app in ((b'one\\n', False), (b'two\\n', False), (b'three\\n', True)):\n"
   "    pid = os.fork()\n"
@@ -177,96 +177,96 @@ t("A4", "> sends fd 1 into a file, >> adds at the end, < reads", [], "unit",
   "    os._exit(0)\n"
   "os.waitpid(pid, 0)",
   "['two', 'three']\ntwo\nthree")
-t("A5", "a builtin with > writes in the file, then the screen comes back", ["A1", "A3", "A4"], "unit",
+t("B5", "a builtin with > writes in the file, then the screen comes back", ["B1", "B3", "B4"], "unit",
   "f = os.path.join(tempfile.mkdtemp(), 'o.txt')\n"
   "print(sh.run_builtin_redirected((['say', 'hi'], None, f, False, False)))\n"
   "print('screen is back')\nprint(open(f).read().strip())",
   "0\nscreen is back\nhi")
-t("A5", "a builtin with an impossible file gives an error and status 1", ["A1", "A3", "A4"], "unit",
+t("B5", "a builtin with an impossible file gives an error and status 1", ["B1", "B3", "B4"], "unit",
   "print(sh.run_builtin_redirected((['say', 'hi'], None, '/no/such/dir/o.txt', False, False)))\n"
   "print('still alive')",
   "1\nstill alive")
-t("A6", "a finished background job is collected (no zombie) and announced", [], "unit",
+t("B6", "a finished background job is collected (no zombie) and announced", [], "unit",
   "pid = os.fork()\nif pid == 0:\n    os._exit(0)\n"
   "sh.jobs[1] = (pid, 'demo job')\n"
   "for _ in range(30):\n    time.sleep(0.1)\n    if not sh.jobs:\n        break\n"
   "print(sh.jobs)",
   "[1]+ Done    demo job\n{}")
 
-# ---- Sherine ------------------------------------------------------------
-t("S1", "split_pipes cuts on -> and removes the spaces", [], "unit",
+# ---- Person C ------------------------------------------------------------
+t("C1", "split_pipes cuts on -> and removes the spaces", [], "unit",
   "print(opsh.Opsh.split_pipes('show f.txt -> sort -> wc -l'))\nprint(opsh.Opsh.split_pipes('list'))",
   "['show f.txt', 'sort', 'wc -l']\n['list']")
-t("S1", "split_pipes does not cut inside quotes", [], "unit",
+t("C1", "split_pipes does not cut inside quotes", [], "unit",
   "print(opsh.Opsh.split_pipes('say \"a -> b\" -> wc -c'))",
   "['say \"a -> b\"', 'wc -c']")
-t("S2", "get_var knows $?, $!, $$, shell variables and the environment", [], "unit",
+t("C2", "get_var knows $?, $!, $$, shell variables and the environment", [], "unit",
   "sh.vars['N'] = 'v'\nsh.last_status = 7\nsh.last_bg_pid = 99\n"
   "print(sh.get_var('N'), sh.get_var('?'), sh.get_var('!'), sh.get_var('$') == str(os.getpid()))\n"
   "print(sh.get_var('HOME') == os.environ['HOME'], repr(sh.get_var('NO_SUCH_VAR_XYZ')))",
   "v 7 99 True\nTrue ''")
-t("S3", "expand replaces $VAR, ${VAR} and $?", ["S2"], "unit",
+t("C3", "expand replaces $VAR, ${VAR} and $?", ["C2"], "unit",
   "sh.vars['N'] = 'world'\nsh.last_status = 7\n"
   "print(sh.expand('hi $N ${N}! status=$?'))\nprint(sh.expand('price: 5$ and a $ alone'))",
   "hi world world! status=7\nprice: 5$ and a $ alone")
-t("S3", "expand: nothing changes inside '...', but it does inside \"...\"", ["S2"], "unit",
+t("C3", "expand: nothing changes inside '...', but it does inside \"...\"", ["C2"], "unit",
   "sh.vars['N'] = 'world'\nprint(sh.expand(\"say '$N' and \\\"$N\\\"\"))",
   "say '$N' and \"world\"")
-t("S4", "matching_paren finds the ) that closes the first (", [], "unit",
+t("C4", "matching_paren finds the ) that closes the first (", [], "unit",
   "print(opsh.Opsh.matching_paren('$(a (b) c) d', 1))\n"
   "try:\n    opsh.Opsh.matching_paren('$(a (b c', 1)\nexcept SyntaxError as e:\n    print('error:', e)",
   "9\nerror: missing )")
-t("S5", "arith computes + - * / % on whole numbers only", [], "unit",
+t("C5", "arith computes + - * / % on whole numbers only", [], "unit",
   "print(opsh.Opsh.arith('1+2*3'), opsh.Opsh.arith('7/2'), opsh.Opsh.arith('(1+2)*3'), opsh.Opsh.arith('7%4'))\n"
   "try:\n    opsh.Opsh.arith('__import__(\"os\")')\nexcept SyntaxError:\n    print('refused')",
   "7 3 9 3\nrefused")
-t("S5", "expand computes $((...)) and knows variables inside", ["S2", "S3"], "unit",
+t("C5", "expand computes $((...)) and knows variables inside", ["C2", "C3"], "unit",
   "sh.vars['i'] = '4'\nprint(sh.expand('$((2+3)) $((i+1)) $(($i*2))'))",
   "5 5 8")
-t("S6", "capture returns what a command prints", ENGINE, "unit",
+t("C6", "capture returns what a command prints", ENGINE, "unit",
   "print(repr(sh.capture('echo hi there')))", "'hi there'")
-t("S6", "expand pastes the output of $(...) and `...`", ENGINE + ["S2", "S3", "S4"], "unit",
+t("C6", "expand pastes the output of $(...) and `...`", ENGINE + ["C2", "C3", "C4"], "unit",
   "print(sh.expand('a $(echo b c) d `echo e` f'))\nprint(sh.expand('$(echo $(echo deep))'))",
   "a b c d e f\ndeep")
 
-# ---- Mohammed Rifi --------------------------------------------------------
-t("R1", "load_rc runs every line of ~/.opshrc (and no file = no error)", ["B2"], "unit",
+# ---- Person D --------------------------------------------------------
+t("D1", "load_rc runs every line of ~/.opshrc (and no file = no error)", ["A2"], "unit",
   "sh.load_rc()\nprint(sh.vars)\nopen(opsh.RC_FILE, 'w').write('ZED=42\\n# comment\\nTWO=2\\n')\n"
   "sh.load_rc()\nprint(sh.vars)",
   "{}\n{'ZED': '42', 'TWO': '2'}")
-t("R2", "setup_readline loads the old history and installs TAB completion", ["A1"], "unit",
+t("D2", "setup_readline loads the old history and installs TAB completion", ["B1"], "unit",
   "import readline\nreadline.add_history('one')\nreadline.add_history('two')\n"
   "readline.write_history_file(opsh.HISTORY_FILE)\nreadline.clear_history()\n"
   "sh.setup_readline()\nprint(sh.history)\nc = readline.get_completer()\n"
   "print(c('osi', 0), c('osi', 1), c('new', 0), c('new', 1))",
   "['one', 'two']\nosinfo None newdir newfile")
-t("R2", "setup_readline works the very first time (no history file yet)", [], "unit",
+t("D2", "setup_readline works the very first time (no history file yet)", [], "unit",
   "sh.setup_readline()\nprint(sh.history)", "[]")
-t("R3", "save_history writes the history file", [], "unit",
+t("D3", "save_history writes the history file", [], "unit",
   "import readline\nreadline.add_history('zzz_my_line')\nsh.save_history()\n"
   "print('zzz_my_line' in open(opsh.HISTORY_FILE).read())",
   "True")
-t("R4", "parse_block builds the tree of an if / else", [], "unit",
+t("D4", "parse_block builds the tree of an if / else", [], "unit",
   "print(sh.parse_block(['say a', 'if true', 'then', 'say b', 'else', 'say c', 'fi'], 0, ()))",
   "([('cmd', 'say a'), ('if', 'true', [('cmd', 'say b')], [('cmd', 'say c')])], 7)")
-t("R4", "parse_block builds for, while and a loop inside a loop", [], "unit",
+t("D4", "parse_block builds for, while and a loop inside a loop", [], "unit",
   "n, i = sh.parse_block(['for x in a b', 'do', 'while true', 'do', 'say $x', 'done', 'done', '# end'], 0, ())\n"
   "print(n)",
   "[('for', 'x', 'a b', [('while', 'true', [('cmd', 'say $x')])])]")
-t("R5", "run_nodes repeats a for body once per word", [], "unit",
+t("D5", "run_nodes repeats a for body once per word", [], "unit",
   "log = []\nsh.run_line = log.append\nsh.expand = lambda s: s\n"
   "sh.run_nodes([('for', 'x', 'a b', [('cmd', 'say $x')])])\nprint(log, sh.vars['x'])",
   "['say $x', 'say $x'] b")
-t("R5", "run_nodes chooses then when the status is 0, else otherwise", [], "unit",
+t("D5", "run_nodes chooses then when the status is 0, else otherwise", [], "unit",
   "log = []\nsh.run_line = log.append\n"
   "tree = [('if', 'test', [('cmd', 'YES')], [('cmd', 'NO')])]\n"
   "sh.last_status = 0\nsh.run_nodes(tree)\nsh.last_status = 1\nsh.run_nodes(tree)\nprint(log)",
   "['test', 'YES', 'test', 'NO']")
-t("R6", "run_script reads a file and runs it", ["R4", "R5", "B2"], "unit",
+t("D6", "run_script reads a file and runs it", ["D4", "D5", "A2"], "unit",
   "p = os.path.join(tempfile.mkdtemp(), 's.opsh')\nopen(p, 'w').write('# demo\\nX=1\\nY=2\\n')\n"
   "print(sh.run_script(p), sh.vars)",
   "0 {'X': '1', 'Y': '2'}")
-t("R6", "script mode: if / for / while really run", ["R4", "R5"] + ENGINE + ["A1", "A2", "A3", "A5", "S2", "S3", "S5"],
+t("D6", "script mode: if / for / while really run", ["D4", "D5"] + ENGINE + ["B1", "B2", "B3", "B5", "C2", "C3", "C5"],
   "script",
   "i=1\nwhile [ $i -le 3 ]; do\n  say loop $i\n  i=$((i+1))\ndone\n"
   "for f in x y\ndo\n  say item $f\ndone\n"
@@ -365,7 +365,7 @@ def final_test():
     ex = os.path.join(HERE, "example.opsh")
     print("---- script mode ----")
     if not os.path.exists(ex):
-        print("WAIT  code/example.opsh does not exist yet (Mohammed Rifi)")
+        print("WAIT  code/example.opsh does not exist yet (Person D)")
         fails += 1
     else:
         out, err = run([sys.executable, OPSH, ex])
