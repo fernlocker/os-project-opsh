@@ -1,0 +1,40 @@
+# example.opsh - a demo script for opsh (script mode)
+#   run it with:   python3 opsh.py example.opsh
+
+osinfo
+say "--- while ---"
+i=1
+while [ $i -le 3 ]; do
+    say loop number $i
+    i=$((i+1))
+done
+
+say "--- for ---"
+for w in alpha beta gamma
+do
+    say item: $w
+done
+
+say "--- if / else ---"
+if [ -d /tmp ]; then
+    say /tmp exists
+else
+    say no /tmp here
+fi
+
+if [ -f /no/such/file ]
+then
+    say impossible
+elif [ $i -eq 4 ]; then
+    say i ended at $i
+else
+    say i is not 4
+fi
+
+say "--- pipes, redirections, substitution ---"
+say "files here: $(list -> wc -l)"
+say one > /tmp/opsh_example.txt
+say two >> /tmp/opsh_example.txt
+show /tmp/opsh_example.txt -> sort -r
+remove /tmp/opsh_example.txt
+say "7 / 2 = $((7/2)), 7 % 2 = $((7%2)), -7 / 2 = $((-7/2))"
