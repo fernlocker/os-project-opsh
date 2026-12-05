@@ -26,13 +26,15 @@ la complétion et un mode script (if / for / while).
     git clone https://github.com/fernlocker/os-project-opsh.git
     cd os-project-opsh/code
     python3 opsh.py                 # mode interactif (invite : opsh>)
-    python3 opsh.py example.opsh    # mode script
+    python3 opsh.py mon_script.opsh # mode script (voir plus bas)
 
 Quitter : `quit` ou Ctrl-D.
 
-Fichier de démarrage (facultatif) : opsh exécute `~/.opshrc` à chaque lancement.
+Fichier de démarrage (facultatif) : opsh exécute `~/.opshrc` à chaque lancement,
+ligne par ligne. Par exemple :
 
-    cp .opshrc.example ~/.opshrc
+    export EDITOR=nano
+    say Bienvenue dans opsh
 
 ## Commandes
 
@@ -59,7 +61,7 @@ Autres builtins : `export`, `jobs`, `fg`.
 
 ## Mode script
 
-    python3 opsh.py example.opsh
+    python3 opsh.py mon_script.opsh
 
 Un script contient des commandes opsh, une par ligne, et des blocs :
 
@@ -89,11 +91,9 @@ et Ctrl-C arrête le script avec le statut 130.
 
 ## Structure du dépôt
 
-    code/opsh.py              le shell (une classe Opsh)
-    code/example.opsh         script de démonstration
-    code/.opshrc.example      exemple de fichier de démarrage (à copier en ~/.opshrc)
-    report.pdf                rapport (3 pages)
-    demo.mp4                  vidéo de démonstration (à ajouter)
+    code/opsh.py    le shell (une classe Opsh)
+    rapport.pdf     le rapport
+    demo.mp4        la vidéo de démonstration
 
 ## Jalons réalisés
 
