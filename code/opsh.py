@@ -13,6 +13,7 @@ How one command line travels through opsh:
             -> wait for the children (or not, if '&') -> store $?
 """
 
+import glob
 import os
 import re
 import shlex
@@ -55,6 +56,10 @@ class Opsh:
         self.history = []
         self.jobs = {}            # job number -> (pid, command text)
         self.next_job = 1
+        self.bg_extra = set()     # PIDs of the other commands of background pipelines
+        self.interactive = False  # True in the REPL (quit then saves the history)
+        self.redirected = False   # True while a builtin's fd 1 points into a file
+        self.pending = []         # "Done" messages kept until fd 1 is the screen again
         # SIGCHLD: a child changed state -> reap finished BACKGROUND jobs
         signal.signal(signal.SIGCHLD, self.on_sigchld)
 
@@ -66,16 +71,33 @@ class Opsh:
         """A child changed state. Collect the finished BACKGROUND jobs only
         (waitpid with WNOHANG on their own PID), so they do not stay zombies.
         Foreground children are NOT touched here: wait_for() collects them."""
+        for pid in list(self.bg_extra):        # first commands of 'a -> b &'
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    continue
+            except ChildProcessError:
+                pass
+            self.bg_extra.discard(pid)
         for num, (pid, text) in list(self.jobs.items()):
             try:
                 done, _ = os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:          # already collected (by fg...)
                 done = pid
-            if done == pid:
-                self.jobs.pop(num, None)
-                print(f"[{num}]+ Done    {text}", flush=True)
+            # pop() decides who announces it: this handler can be interrupted
+            # by itself, and the job must be announced only once
+            if done == pid and self.jobs.pop(num, None) is not None:
+                self.announce(f"[{num}]+ Done    {text}\n")
         if not self.jobs:
             self.next_job = 1
+
+    def announce(self, msg):
+        """Write a message from the signal handler. os.write and not print():
+        print() can crash ('reentrant call') if the handler interrupts another
+        print(). While a builtin writes into a file, the message waits."""
+        if self.redirected:
+            self.pending.append(msg)
+        else:
+            os.write(1, msg.encode())
 
     # ================================================================
     # EXPANSION  ($VAR, ${VAR}, $?, $!, $$, $((...)), $(...), `...`)
@@ -170,9 +192,14 @@ class Opsh:
     @staticmethod
     def matching_paren(s, start):
         """s[start] is '(' : return the index of the ')' that closes it."""
-        depth = 0
+        depth, quote = 0, None
         for k in range(start, len(s)):
-            if s[k] == "(":
+            if quote:
+                if s[k] == quote:
+                    quote = None
+            elif s[k] in "'\"":
+                quote = s[k]
+            elif s[k] == "(":
                 depth += 1
             elif s[k] == ")":
                 depth -= 1
@@ -235,17 +262,21 @@ class Opsh:
                 sys.stdout.flush()
                 os._exit(self.last_status)
         os.close(w)                            # PARENT: read until EOF
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C: for the child only
         chunks = []
-        while True:
-            data = os.read(r, 4096)
-            if not data:
-                break
-            chunks.append(data)
-        os.close(r)
         try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
+            while True:
+                data = os.read(r, 4096)
+                if not data:
+                    break
+                chunks.append(data)
+        finally:
+            os.close(r)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            signal.signal(signal.SIGINT, old)
         return b"".join(chunks).decode(errors="replace").rstrip("\n")
 
     # ================================================================
@@ -261,6 +292,10 @@ class Opsh:
             if quote:
                 if c == quote:
                     quote = None
+                elif c == "\\" and quote == '"' and i + 1 < len(line):
+                    cur.append(line[i:i + 2])
+                    i += 2
+                    continue
             elif c in "'\"":
                 quote = c
             elif c == "\\" and i + 1 < len(line):
@@ -278,51 +313,86 @@ class Opsh:
         return parts
 
     @staticmethod
-    def tokenize(text):
+    def strip_comment(line):
+        """Remove a '#' comment: a # outside quotes, at the start of a word."""
+        quote, k = None, 0
+        while k < len(line):
+            c = line[k]
+            if c == "\\" and quote != "'":
+                k += 2                         # \# or \" : the next char is plain
+                continue
+            if quote:
+                if c == quote:
+                    quote = None
+            elif c in "'\"":
+                quote = c
+            elif c == "#" and (k == 0 or line[k - 1] in " \t;"):
+                return line[:k].rstrip()
+            k += 1
+        return line
+
+    @staticmethod
+    def tokenize(text, globbing=True):
         """Split into words like the shell: quotes are removed, and an
-        UNQUOTED < > >> & becomes an Op (a quoted '>' stays a normal word)."""
-        words, cur, has_word, i, n = [], [], False, 0, len(text)
+        UNQUOTED < > >> & becomes an Op (a quoted '>' stays a normal word).
+        An unquoted ~ becomes $HOME; an unquoted * ? [ makes the word a file
+        pattern (list *.txt). A pattern that matches nothing stays as it is."""
+        words, i, n = [], 0, len(text)
+        lit, pat = [], []                     # the word, and the word as a glob pattern
+        state = {"word": False, "glob": False}
+
+        def add(chars, quoted):
+            lit.append(chars)
+            pat.append(glob.escape(chars) if quoted else chars)
+            state["word"] = True
 
         def flush():
-            if has_word:
-                words.append("".join(cur))
-            cur.clear()
+            if state["word"]:
+                word = "".join(lit)
+                found = sorted(glob.glob("".join(pat))) if state["glob"] and globbing else []
+                words.extend(found or [word])
+            lit.clear()
+            pat.clear()
+            state["word"] = state["glob"] = False
 
         while i < n:
             c = text[i]
             if c in " \t\n":
                 flush()
-                has_word = False
             elif c == "\\":
                 if i + 1 < n:
-                    cur.append(text[i + 1])
+                    add(text[i + 1], True)
                     i += 1
-                has_word = True
+                else:
+                    state["word"] = True
             elif c == "'":
                 j = text.find("'", i + 1)
                 if j < 0:
                     raise ValueError("No closing quotation")
-                cur.append(text[i + 1:j])
-                has_word, i = True, j
+                add(text[i + 1:j], True)
+                i = j
             elif c == '"':
                 i += 1
+                chunk = []
                 while i < n and text[i] != '"':
                     if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
                         i += 1
-                    cur.append(text[i])
+                    chunk.append(text[i])
                     i += 1
                 if i >= n:
                     raise ValueError("No closing quotation")
-                has_word = True
+                add("".join(chunk), True)
             elif c in "<>&":
                 flush()
-                has_word = False
                 op = ">>" if text.startswith(">>", i) else c
                 words.append(Op(op))
                 i += len(op) - 1
+            elif c == "~" and not state["word"] and (i + 1 == n or text[i + 1] in "/ \t"):
+                add(os.path.expanduser("~"), True)
             else:
-                cur.append(c)
-                has_word = True
+                if c in "*?[":
+                    state["glob"] = True
+                add(c, False)
             i += 1
         flush()
         return words
@@ -364,6 +434,13 @@ class Opsh:
     # ================================================================
     # ---- box B3 (Person B): builtin
     def builtin(self, argv):
+        try:
+            return self.run_one_builtin(argv)
+        except OSError as e:                   # e.g. 'path' in a deleted folder
+            print(f"opsh: {argv[0]}: {e.strerror}", file=sys.stderr)
+            return 1
+
+    def run_one_builtin(self, argv):
         name, args = argv[0], argv[1:]
         if name == "say":
             print(" ".join(args))
@@ -385,7 +462,8 @@ class Opsh:
             except ValueError:
                 print(f"opsh: quit: {args[0]}: a number is needed", file=sys.stderr)
                 code = 2
-            self.save_history()
+            if self.interactive:               # a script must not erase the history
+                self.save_history()
             sys.exit(code)
         elif name == "export":
             if not args:
@@ -425,10 +503,11 @@ class Opsh:
             num = int(args[0].lstrip("%")) if args else max(self.jobs)
         except ValueError:
             num = -1
-        if num not in self.jobs:
-            print(f"opsh: fg: {args[0]}: no such job", file=sys.stderr)
+        job = self.jobs.pop(num, None)         # removed first: on_sigchld leaves it alone
+        if job is None:
+            print(f"opsh: fg: {args[0] if args else num}: no such job", file=sys.stderr)
             return 1
-        pid, text = self.jobs.pop(num)         # removed first: on_sigchld leaves it alone
+        pid, text = job
         if not self.jobs:
             self.next_job = 1
         print(text, flush=True)
@@ -437,7 +516,8 @@ class Opsh:
             old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
             try:
                 os.tcsetpgrp(0, os.getpgid(pid))
-            except OSError:
+            except OSError:                    # the job has already finished
+                signal.signal(signal.SIGTTOU, old)
                 tty = False
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
@@ -452,19 +532,21 @@ class Opsh:
     # EXECUTION
     # ================================================================
     def run_line(self, line):
-        line = line.strip()
-        if not line or line.startswith("#"):
+        line = self.strip_comment(line.strip())
+        if not line:
             return
         try:
-            line = self.expand(line)
-            # VAR=value  (assignment, no spaces around '=')
+            # VAR=value  (assignment, no spaces around '='). Checked BEFORE the
+            # expansion, so Y=$X keeps all of X, even "a b" with its space.
             m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
             if m:
-                self.vars[m.group(1)] = shlex.split(m.group(2))[0] if m.group(2) else ""
+                words = self.tokenize(self.expand(m.group(2)), globbing=False)
+                self.vars[m.group(1)] = " ".join(map(str, words))
                 if m.group(1) in os.environ:
                     os.environ[m.group(1)] = self.vars[m.group(1)]
                 self.last_status = 0
                 return
+            line = self.expand(line)
             commands = [self.parse_command(p) for p in self.split_pipes(line)]
         except (SyntaxError, ValueError, IndexError, ZeroDivisionError) as e:
             print(f"opsh: syntax error: {e}", file=sys.stderr)
@@ -472,6 +554,10 @@ class Opsh:
             return
         if any(not c[0] for c in commands):
             print("opsh: syntax error near '->'", file=sys.stderr)
+            self.last_status = 2
+            return
+        if any(c[4] for c in commands[:-1]):
+            print("opsh: syntax error: '&' must be at the end of the line", file=sys.stderr)
             self.last_status = 2
             return
         self.last_status = self.run_pipeline(commands, line)
@@ -491,7 +577,7 @@ class Opsh:
             signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def fork_pipeline(self, commands, text, background):
-        pids, prev_read = [], None
+        pids, prev_read, pgid = [], None, 0
         for idx, (argv, infile, outfile, append, _) in enumerate(commands):
             last = idx == len(commands) - 1
             if not last:
@@ -501,8 +587,11 @@ class Opsh:
             if pid == 0:                       # ---------------- CHILD
                 signal.signal(signal.SIGINT, signal.SIG_DFL)
                 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                # Python ignores SIGPIPE, and an ignored signal stays ignored
+                # after exec: 'yes -> head -1' would print "Broken pipe".
+                signal.signal(signal.SIGPIPE, signal.SIG_DFL)
                 if background:
-                    os.setpgid(0, 0)           # own group: Ctrl-C won't kill it
+                    os.setpgid(0, pgid)        # own group: Ctrl-C won't kill it
                 if prev_read is not None:      # read from previous command
                     os.dup2(prev_read, 0)
                     os.close(prev_read)
@@ -523,7 +612,18 @@ class Opsh:
                 except OSError as e:               # no permission, is a directory...
                     print(f"opsh: {e.filename or argv[0]}: {e.strerror}", file=sys.stderr)
                     os._exit(126)
+                except SystemExit as e:            # 'quit' inside a pipeline
+                    sys.stdout.flush()
+                    os._exit(e.code if isinstance(e.code, int) else 1)
+                except BaseException:              # never let a child go back to the REPL
+                    os._exit(1)
             # ------------------------------------------------- PARENT
+            if background:                     # the whole pipeline = one group
+                pgid = pgid or pid
+                try:
+                    os.setpgid(pid, pgid)      # also here: no race with the child
+                except OSError:
+                    pass
             pids.append(pid)
             if prev_read is not None:
                 os.close(prev_read)            # parent must close pipe ends!
@@ -534,9 +634,11 @@ class Opsh:
         if background:
             num = self.next_job
             self.next_job += 1
+            self.bg_extra.update(pids[:-1])
             self.jobs[num] = (pids[-1], text.rstrip("& "))
             self.last_bg_pid = pids[-1]
-            print(f"[{num}] {pids[-1]}")
+            print(f"[{num}] {pids[-1]}", flush=True)
+            self.on_sigchld(None, None)        # it may have ended before we noted it
             return 0
         return self.wait_for(pids)
 
@@ -550,7 +652,8 @@ class Opsh:
                 continue
             status = os.waitstatus_to_exitcode(st)
             if status < 0:                     # killed by signal N -> 128+N like bash
-                print()
+                if -status != signal.SIGPIPE:  # (a closed pipe is normal: no new line)
+                    print()
                 status = 128 - status
         return status
 
@@ -577,6 +680,7 @@ class Opsh:
             return self.builtin(argv)
         sys.stdout.flush()
         saved_in, saved_out = os.dup(0), os.dup(1)   # keep the keyboard and the screen
+        self.redirected = True
         try:
             try:
                 self.apply_redirections(infile, outfile, append)
@@ -591,6 +695,9 @@ class Opsh:
             os.dup2(saved_out, 1)
             os.close(saved_in)
             os.close(saved_out)
+            self.redirected = False
+            while self.pending:
+                os.write(1, self.pending.pop(0).encode())
 
     # ================================================================
     # SCRIPT MODE: if / for / while
@@ -603,6 +710,7 @@ class Opsh:
         only ever sees one keyword per line."""
         lines = []
         for raw in text.splitlines():
+            raw = Opsh.strip_comment(raw)
             cur, quote, depth = [], None, 0
             for c in raw:
                 if quote:
@@ -619,7 +727,11 @@ class Opsh:
                     continue
                 cur.append(c)
             lines.append("".join(cur))
-        return lines
+        out = []                               # 'do say $x' -> 'do', 'say $x'
+        for line in lines:
+            m = re.fullmatch(r"\s*(then|do|else)\s+(.*\S)\s*", line)
+            out.extend([m.group(1), m.group(2)] if m else [line])
+        return out
 
     def parse_block(self, lines, i, ends):
         """Read lines[i:] into a list of nodes, until a line whose first word
@@ -638,6 +750,8 @@ class Opsh:
                 node, i = self.parse_if(lines, i)
                 nodes.append(node)
             elif first == "while":
+                if not line[5:].strip():
+                    raise SyntaxError("while without a condition")
                 body, i = self.parse_loop_body(lines, i + 1, "while")
                 nodes.append(("while", line[5:].strip(), body))
             elif first == "for":
@@ -699,11 +813,14 @@ class Opsh:
                 self.run_line(node[1])
             elif kind == "if":                 # status 0 = true, like bash
                 self.run_line(node[1])
-                self.run_nodes(node[2] if self.last_status == 0 else node[3])
+                branch = node[2] if self.last_status == 0 else node[3]
+                if not branch:
+                    self.last_status = 0          # like bash: no branch ran -> 0
+                self.run_nodes(branch)
             elif kind == "for":
                 text = self.expand(node[2])
                 try:
-                    words = shlex.split(text)
+                    words = [str(w) for w in self.tokenize(text)]   # for f in *.txt
                 except ValueError:
                     words = text.split()
                 for w in words:
@@ -795,6 +912,7 @@ class Opsh:
         self.run_nodes(nodes)
 
     def repl(self):
+        self.interactive = True
         self.setup_readline()
         self.load_rc()
         while True:
@@ -808,14 +926,22 @@ class Opsh:
                 break
             if line.strip():
                 self.history.append(line)
-            self.run_line(line)
+            try:
+                self.run_line(line)
+            except KeyboardInterrupt:          # Ctrl-C during $(...) or a builtin
+                print()
+                self.last_status = 130
         self.save_history()
 
 
 def main():
     shell = Opsh()
     if len(sys.argv) > 1:                       # script mode
-        sys.exit(shell.run_script(sys.argv[1]))
+        try:
+            sys.exit(shell.run_script(sys.argv[1]))
+        except KeyboardInterrupt:
+            print()
+            sys.exit(130)
     shell.repl()
 
 
