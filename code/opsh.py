@@ -169,6 +169,10 @@ class Opsh:
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
+            # les jobs & appartiennent au père : si le fils les gardait, il
+            # écrirait "[1]+ Done" dans le pipe et ça finirait dans le résultat
+            self.jobs = {}
+            self.bg_extra = []
             os.close(r)
             os.dup2(w, 1)  # ce que le fils affiche part dans le pipe
             os.close(w)
