@@ -60,6 +60,7 @@ class Opsh:
         self.interactive = False  # True in the REPL (quit then saves the history)
         self.redirected = False   # True while a builtin's fd 1 points into a file
         self.pending = []         # "Done" messages kept until fd 1 is the screen again
+        self.assigning = False    # True while expanding the value of X=...
         # SIGCHLD: a child changed state -> reap finished BACKGROUND jobs
         signal.signal(signal.SIGCHLD, self.on_sigchld)
 
@@ -115,12 +116,15 @@ class Opsh:
         return os.environ.get(name, "")
 
     # ---- box C3 (Person C): expand
-    @staticmethod
-    def _protect(value, in_double):
-        """Paste a value so that the parser (shlex) sees it as plain words:
-        a '>' or a quote coming from a variable must not become an operator."""
+    def _protect(self, value, in_double):
+        """Paste a value so that the parser sees it as plain words: a '>' or a
+        quote coming from a variable must not become an operator. In an
+        assignment (X=$Y) the value is pasted whole, inside "...", like bash."""
+        escaped = re.sub(r'(["\\$`])', r"\\\1", value)
         if in_double:
-            return re.sub(r'(["\\$`])', r"\\\1", value)
+            return escaped
+        if self.assigning:
+            return '"' + escaped + '"'
         return " ".join(shlex.quote(w) for w in value.split())
 
     def expand(self, line):
@@ -192,8 +196,12 @@ class Opsh:
     @staticmethod
     def matching_paren(s, start):
         """s[start] is '(' : return the index of the ')' that closes it."""
-        depth, quote = 0, None
-        for k in range(start, len(s)):
+        depth, quote, k = 0, None, start - 1
+        while k + 1 < len(s):
+            k += 1
+            if s[k] == "\\" and quote != "'":
+                k += 1                         # \' \) ... : a plain character
+                continue
             if quote:
                 if s[k] == quote:
                     quote = None
@@ -540,7 +548,12 @@ class Opsh:
             # expansion, so Y=$X keeps all of X, even "a b" with its space.
             m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
             if m:
-                words = self.tokenize(self.expand(m.group(2)), globbing=False)
+                self.assigning = True
+                try:
+                    value = self.expand(m.group(2))
+                finally:
+                    self.assigning = False
+                words = self.tokenize(value, globbing=False)
                 self.vars[m.group(1)] = " ".join(map(str, words))
                 if m.group(1) in os.environ:
                     os.environ[m.group(1)] = self.vars[m.group(1)]
@@ -553,7 +566,8 @@ class Opsh:
             self.last_status = 2
             return
         if any(not c[0] for c in commands):
-            print("opsh: syntax error near '->'", file=sys.stderr)
+            where = "near '->'" if len(commands) > 1 else "missing command"
+            print(f"opsh: syntax error: {where}", file=sys.stderr)
             self.last_status = 2
             return
         if any(c[4] for c in commands[:-1]):
@@ -590,16 +604,19 @@ class Opsh:
                 # Python ignores SIGPIPE, and an ignored signal stays ignored
                 # after exec: 'yes -> head -1' would print "Broken pipe".
                 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-                if background:
-                    os.setpgid(0, pgid)        # own group: Ctrl-C won't kill it
-                if prev_read is not None:      # read from previous command
-                    os.dup2(prev_read, 0)
-                    os.close(prev_read)
-                if not last:                   # write into the pipe
-                    os.close(r)
-                    os.dup2(w, 1)
-                    os.close(w)
                 try:
+                    if background:
+                        try:
+                            os.setpgid(0, pgid)    # own group: Ctrl-C won't kill it
+                        except OSError:            # (the parent may have done it already)
+                            pass
+                    if prev_read is not None:      # read from previous command
+                        os.dup2(prev_read, 0)
+                        os.close(prev_read)
+                    if not last:                   # write into the pipe
+                        os.close(r)
+                        os.dup2(w, 1)
+                        os.close(w)
                     self.apply_redirections(infile, outfile, append)
                     if argv[0] in BUILTINS:    # builtin inside a pipeline
                         status = self.builtin(argv)
